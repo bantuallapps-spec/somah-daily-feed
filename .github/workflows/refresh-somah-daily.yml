@@ -1,0 +1,64 @@
+name: Refresh SOMAH daily horoscope
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: somah-daily-feed
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the current feed
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Fetch and validate all twelve signs
+        id: update
+        run: python scripts/update_daily_feed.py
+
+      - name: Preserve only the current snapshot
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          SNAPSHOT="$RUNNER_TEMP/somah-snapshot"
+          mkdir -p "$SNAPSHOT"
+          cp -a .github "$SNAPSHOT/"
+          cp -a scripts "$SNAPSHOT/"
+          cp README.md "$SNAPSHOT/"
+          [ ! -f somah-daily.json ] || cp somah-daily.json "$SNAPSHOT/"
+          [ ! -f somah-status.json ] || cp somah-status.json "$SNAPSHOT/"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch --orphan "snapshot-${GITHUB_RUN_ID}"
+          git rm -rf --ignore-unmatch . >/dev/null 2>&1 || true
+          cp -a "$SNAPSHOT/." .
+          git add .github scripts README.md somah-status.json
+          [ ! -f somah-daily.json ] || git add somah-daily.json
+          git commit -m "Refresh SOMAH daily feed (${GITHUB_RUN_ID})"
+          git push --force origin "HEAD:main"
+
+      - name: Prune old workflow logs
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python scripts/cleanup_runs.py
+
+      - name: Mark the run as failed after saving status
+        if: steps.update.outputs.ok != 'true'
+        run: exit 1
